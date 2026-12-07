@@ -1,0 +1,75 @@
+name: Build IPA from ZIP
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "main" ]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Locate real SwiftPM project
+        run: |
+          ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" ! -name "._*" | head -n 1)
+          echo "Using zip: $ZIP_FILE"
+          test -n "$ZIP_FILE"
+          rm -rf project_src
+          mkdir -p project_src
+          unzip -q "$ZIP_FILE" -d project_src
+          rm -rf project_src/__MACOSX
+          find project_src -name "._*" -delete
+
+          SWIFTPM_DIR=$(find project_src -name "*.swiftpm" -type d ! -name "._*" | head -n 1)
+          if [ -z "$SWIFTPM_DIR" ]; then
+            PKG_FILE=$(find project_src -name "Package.swift" ! -name "._*" | head -n 1)
+            test -n "$PKG_FILE"
+            SWIFTPM_DIR=$(dirname "$PKG_FILE")
+          fi
+          echo "Real project dir: $SWIFTPM_DIR"
+          ls -la "$SWIFTPM_DIR"
+          echo "SWIFTPM_DIR=$SWIFTPM_DIR" >> $GITHUB_ENV
+
+      - name: Build iOS App
+        run: |
+          cd "$SWIFTPM_DIR"
+          SCHEME=$(xcodebuild -list -json 2>/dev/null | python3 -c "import sys, json; data=json.load(sys.stdin); schemes=(data.get('workspace') or data.get('project') or {}).get('schemes', []); print(schemes[0] if schemes else '')" 2>/dev/null || true)
+          echo "Detected scheme: ${SCHEME:-none}"
+          if [ -n "$SCHEME" ]; then
+            xcodebuild -scheme "$SCHEME" \
+              -destination 'generic/platform=iOS' \
+              -configuration Release \
+              CODE_SIGN_IDENTITY="" \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGNING_ALLOWED=NO \
+              SYMROOT="$(pwd)/build/symroot" \
+              build
+          else
+            xcodebuild \
+              -destination 'generic/platform=iOS' \
+              -configuration Release \
+              CODE_SIGN_IDENTITY="" \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGNING_ALLOWED=NO \
+              SYMROOT="$(pwd)/build/symroot" \
+              build
+          fi
+
+      - name: Package into IPA
+        run: |
+          mkdir -p output/Payload
+          APP_PATH=$(find "$SWIFTPM_DIR/build/symroot" -name "*.app" -type d | head -n 1)
+          echo "App path: $APP_PATH"
+          test -n "$APP_PATH"
+          cp -R "$APP_PATH" output/Payload/
+          cd output && zip -qry ../Schedule2126.ipa Payload
+          ls -lh ../Schedule2126.ipa
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Schedule2126-IPA
+          path: Schedule2126.ipa
